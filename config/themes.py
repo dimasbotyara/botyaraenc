@@ -4,24 +4,22 @@ THEMES = {
     "arch_blue": {
         "name": "🔵 Arch Blue",
         "theme": Theme({
-            "success": "bold bright_cyan",
-            "error": "bold bright_red",
-            "warning": "bold bright_yellow",
-            "info": "bold bright_blue",
-            "key": "bright_cyan",
+            "success": "bold cyan",
+            "error": "bold red",
+            "warning": "bold yellow",
+            "info": "bold blue",
+            "key": "cyan",
             "value": "white",
-            "prompt": "bold bright_white",
+            "prompt": "bold white",
             "text": "white",
-            "highlight": "bold bright_cyan",
-            "progress.bar": "bright_cyan",
-            "progress.percentage": "bright_white",
+            "highlight": "bold cyan",
         }),
         "colors": {
-            "primary": "bright_cyan",
+            "primary": "cyan",
             "secondary": "blue",
-            "success": "bright_cyan",
-            "error": "bright_red",
-            "warning": "bright_yellow",
+            "success": "cyan",
+            "error": "red",
+            "warning": "yellow",
         }
     },
     "dracula": {
@@ -36,8 +34,6 @@ THEMES = {
             "prompt": "bold #f8f8f2",
             "text": "#f8f8f2",
             "highlight": "bold #ff79c6",
-            "progress.bar": "#bd93f9",
-            "progress.percentage": "#f8f8f2",
         }),
         "colors": {
             "primary": "#bd93f9",
@@ -59,8 +55,6 @@ THEMES = {
             "prompt": "bold #93a1a1",
             "text": "#93a1a1",
             "highlight": "bold #6c71c4",
-            "progress.bar": "#268bd2",
-            "progress.percentage": "#93a1a1",
         }),
         "colors": {
             "primary": "#268bd2",
@@ -82,8 +76,6 @@ THEMES = {
             "prompt": "bold #cdd6f4",
             "text": "#cdd6f4",
             "highlight": "bold #f5c2e7",
-            "progress.bar": "#89b4fa",
-            "progress.percentage": "#cdd6f4",
         }),
         "colors": {
             "primary": "#89b4fa",
@@ -105,8 +97,6 @@ THEMES = {
             "prompt": "bold #4c4f69",
             "text": "#4c4f69",
             "highlight": "bold #ea76cb",
-            "progress.bar": "#1e66f5",
-            "progress.percentage": "#4c4f69",
         }),
         "colors": {
             "primary": "#1e66f5",
@@ -128,8 +118,6 @@ THEMES = {
             "prompt": "bold #eceff4",
             "text": "#e5e9f0",
             "highlight": "bold #b48ead",
-            "progress.bar": "#5e81ac",
-            "progress.percentage": "#eceff4",
         }),
         "colors": {
             "primary": "#5e81ac",
@@ -151,8 +139,6 @@ THEMES = {
             "prompt": "bold #fbf1c7",
             "text": "#ebdbb2",
             "highlight": "bold #d3869b",
-            "progress.bar": "#83a598",
-            "progress.percentage": "#fbf1c7",
         }),
         "colors": {
             "primary": "#83a598",
@@ -164,9 +150,11 @@ THEMES = {
     }
 }
 
+
 def get_theme(theme_name: str):
     """Получить тему по имени"""
     return THEMES.get(theme_name, THEMES["arch_blue"])
+
 
 def get_theme_list():
     """Получить список всех тем для выбора"""

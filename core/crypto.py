@@ -4,10 +4,9 @@ import base64
 from pathlib import Path
 from typing import Optional, Tuple
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.fernet import Fernet
 
 
 class Crypto:
@@ -16,8 +15,8 @@ class Crypto:
         self.backend = default_backend()
 
     def derive_key(self, password: str, salt: bytes) -> bytes:
-        """Получить ключ из пароля используя PBKDF2"""
-        kdf = PBKDF2(
+        """Получить ключ из пароля используя PBKDF2HMAC"""
+        kdf = PBKDF2HMAC(
             algorithm=hashes.SHA256(),
             length=32,
             salt=salt,
@@ -86,10 +85,18 @@ class Crypto:
 
             # Убрать дополнение
             padding_length = decrypted_padded[-1]
+
+            # Проверить корректность padding
+            if padding_length > 16 or padding_length == 0:
+                return None
+
+            if not all(b == padding_length for b in decrypted_padded[-padding_length:]):
+                return None
+
             decrypted = decrypted_padded[:-padding_length]
 
             return decrypted.decode('utf-8')
-        except Exception as e:
+        except Exception:
             return None
 
     def encrypt_file(self, input_path: Path, output_path: Path,
@@ -120,26 +127,26 @@ class Crypto:
             # Получить размер файла
             file_size = input_path.stat().st_size
 
-            # Записать заголовок: соль + IV + размер оригинального файла
+            # Записать заголовок и данные
             with open(output_path, 'wb') as out_file:
-                # Записать магические байты
+                # Магические байты
                 out_file.write(b'BENC')
                 out_file.write(b'\x01\x00')  # Версия
 
-                # Записать соль и IV
+                # Соль и IV
                 out_file.write(salt)
                 out_file.write(iv)
 
-                # Записать размер оригинального файла
+                # Размер оригинального файла
                 out_file.write(file_size.to_bytes(8, byteorder='big'))
 
-                # Записать оригинальное имя файла (зашифрованное)
+                # Оригинальное имя файла
                 original_name = input_path.name.encode('utf-8')
                 name_length = len(original_name)
                 out_file.write(name_length.to_bytes(2, byteorder='big'))
                 out_file.write(original_name)
 
-                # Шифровать и записывать файл по частям
+                # Шифровать файл по частям
                 bytes_processed = 0
                 chunk_size = 64 * 1024  # 64 KB
 
@@ -149,8 +156,15 @@ class Crypto:
                         if not chunk:
                             break
 
-                        # Дополнить последний блок если необходимо
-                        if len(chunk) % 16 != 0:
+                        bytes_processed += len(chunk)
+
+                        # Дополнить последний блок
+                        if bytes_processed >= file_size:
+                            padding_length = 16 - (len(chunk) % 16)
+                            if padding_length == 0:
+                                padding_length = 16
+                            chunk += bytes([padding_length] * padding_length)
+                        elif len(chunk) % 16 != 0:
                             padding_length = 16 - (len(chunk) % 16)
                             chunk += bytes([padding_length] * padding_length)
 
@@ -158,14 +172,12 @@ class Crypto:
                         encrypted_chunk = encryptor.update(chunk)
                         out_file.write(encrypted_chunk)
 
-                        bytes_processed += len(chunk)
-
-                        # Вызвать callback для прогресса
+                        # Callback для прогресса
                         if progress_callback:
                             progress = min(100, int((bytes_processed / file_size) * 100))
                             progress_callback(progress, bytes_processed, file_size)
 
-                # Финализировать шифрование
+                # Финализировать
                 final_data = encryptor.finalize()
                 if final_data:
                     out_file.write(final_data)
@@ -176,6 +188,12 @@ class Crypto:
             return True, sha256_hash
 
         except Exception as e:
+            # Удалить неполный файл при ошибке
+            if output_path.exists():
+                try:
+                    output_path.unlink()
+                except:
+                    pass
             return False, str(e)
 
     def decrypt_file(self, input_path: Path, output_path: Path,
@@ -219,12 +237,11 @@ class Crypto:
                 )
                 decryptor = cipher.decryptor()
 
-                # Если output_path - директория, использовать оригинальное имя
+                # Если output_path — директория, использовать оригинальное имя
                 if output_path.is_dir():
                     output_path = output_path / original_name
 
                 # Расшифровать файл по частям
-                bytes_processed = 0
                 bytes_written = 0
                 chunk_size = 64 * 1024  # 64 KB
 
@@ -245,9 +262,7 @@ class Crypto:
                             out_file.write(decrypted_chunk[:to_write])
                             bytes_written += to_write
 
-                        bytes_processed += len(chunk)
-
-                        # Вызвать callback для прогресса
+                        # Callback для прогресса
                         if progress_callback:
                             progress = min(100, int((bytes_written / original_size) * 100))
                             progress_callback(progress, bytes_written, original_size)
@@ -255,19 +270,33 @@ class Crypto:
                         if bytes_written >= original_size:
                             break
 
-                    # Финализировать расшифрование
-                    final_data = decryptor.finalize()
-                    remaining = original_size - bytes_written
-                    if final_data and remaining > 0:
-                        to_write = min(len(final_data), remaining)
-                        out_file.write(final_data[:to_write])
+                    # Финализировать
+                    try:
+                        final_data = decryptor.finalize()
+                        remaining = original_size - bytes_written
+                        if final_data and remaining > 0:
+                            to_write = min(len(final_data), remaining)
+                            out_file.write(final_data[:to_write])
+                    except Exception:
+                        # Ошибка финализации — неверный пароль
+                        pass
+
+            # Проверить что файл записан полностью
+            if output_path.exists():
+                actual_size = output_path.stat().st_size
+                if actual_size == 0:
+                    output_path.unlink()
+                    return False, "Wrong password or corrupted file"
 
             return True, str(output_path)
 
         except Exception as e:
             # Удалить частично расшифрованный файл при ошибке
             if output_path.exists():
-                output_path.unlink()
+                try:
+                    output_path.unlink()
+                except:
+                    pass
             return False, str(e)
 
     def calculate_file_hash(self, filepath: Path) -> str:
@@ -289,7 +318,6 @@ class Crypto:
 
     def encrypt_nickname(self, nickname: str) -> str:
         """Зашифровать никнейм для передачи по сети"""
-        # Использовать фиксированный ключ для никнеймов
         fixed_password = "enc_nickname_botyaraenc"
         return self.encrypt_text(nickname, fixed_password)
 
@@ -301,9 +329,11 @@ class Crypto:
 
 def get_crypto_instance(iterations: int = None) -> Crypto:
     """Получить экземпляр Crypto с настройками из конфига"""
-    from config.settings import settings
-
     if iterations is None:
-        iterations = settings.get_iteration_count()
+        try:
+            from config.settings import settings
+            iterations = settings.get_iteration_count()
+        except Exception:
+            iterations = 100000
 
     return Crypto(iterations=iterations)
