@@ -5,12 +5,13 @@ from pathlib import Path
 from typing import Optional
 from datetime import datetime
 from rich.console import Console
-from rich.live import Live
-from rich.text import Text
-from config.themes import THEMES
+from config.themes import THEMES, get_theme_list
 from config.settings import Settings
 from config.languages import get_text
-from ui.prompts import Prompts, ProgressDisplay, TableDisplay, create_prompts, create_progress_display
+from ui.prompts import (
+    Prompts, ProgressDisplay, TableDisplay,
+    create_prompts, create_progress_display
+)
 from core.crypto import Crypto, get_crypto_instance
 from core.file_handler import FileHandler, get_file_handler
 from utils.helpers import (
@@ -64,14 +65,14 @@ class MainMenu:
                 self._settings_menu()
 
     def _show_title(self):
-        """Показать заголовок"""
+        """Заголовок"""
         primary = self.theme['colors']['primary']
         self.console.print()
-        self.console.print(f"   [{primary}]botyaraenc[/{primary}]", style="bold")
+        self.console.print(f"   [{primary} bold]botyaraenc[/{primary} bold]")
         self.console.print()
 
     def _show_main_menu(self) -> Optional[str]:
-        """Показать главное меню"""
+        """Главное меню"""
         self.prompts.print_label(self.t('menu', 'title'))
 
         choices = [
@@ -91,22 +92,19 @@ class MainMenu:
     # ==========================================
 
     def _encrypt_text(self):
-        """Шифрование текстового сообщения"""
+        """Шифрование текста"""
         clear_screen()
         self._show_title()
         self.prompts.print_label(self.t('menu', 'encrypt_text'))
 
-        # Ввод текста
         text = self.prompts.text_input(self.t('crypto', 'enter_text'))
         if text is None or not text.strip():
             return
 
-        # Ввод пароля
         password = self._ask_password()
         if password is None:
             return
 
-        # Шифрование
         self.console.print()
 
         with self.progress.show_spinner(self.t('crypto', 'encrypting')) as live:
@@ -118,39 +116,8 @@ class MainMenu:
         self.console.print(f"   [dim]{encrypted}[/dim]")
         self.console.print()
 
-        # SHA256
-        show_sha = self.settings.get('encryption.show_sha256', 'ask')
-
-        if show_sha == 'always':
-            sha_hash = self.crypto.calculate_text_hash(encrypted)
-            self.prompts.print_kv(self.t('crypto', 'sha256_hash'), sha_hash)
-            self.console.print()
-        elif show_sha == 'ask':
-            show = self.prompts.confirm(
-                f"   {self.t('crypto', 'sha256_hash').rstrip(':')}?",
-                default=False,
-                auto_enter=True
-            )
-            if show:
-                sha_hash = self.crypto.calculate_text_hash(encrypted)
-                self.prompts.print_kv(self.t('crypto', 'sha256_hash'), sha_hash)
-                self.console.print()
-
-        # Копировать в буфер обмена
-        try:
-            import subprocess
-            process = subprocess.Popen(
-                ['xclip', '-selection', 'clipboard'],
-                stdin=subprocess.PIPE
-            )
-            process.communicate(encrypted.encode('utf-8'))
-
-            if self.language == 'ru':
-                self.prompts.print_success("Скопировано в буфер обмена")
-            else:
-                self.prompts.print_success("Copied to clipboard")
-        except:
-            pass
+        self._maybe_show_sha256_text(encrypted)
+        self._try_copy_clipboard(encrypted)
 
         self.prompts.wait_for_key()
 
@@ -159,22 +126,19 @@ class MainMenu:
     # ==========================================
 
     def _decrypt_text(self):
-        """Расшифровка текстового сообщения"""
+        """Расшифровка текста"""
         clear_screen()
         self._show_title()
         self.prompts.print_label(self.t('menu', 'decrypt_text'))
 
-        # Ввод зашифрованного текста
         encrypted = self.prompts.text_input(self.t('crypto', 'enter_encrypted'))
         if encrypted is None or not encrypted.strip():
             return
 
-        # Ввод пароля
         password = self._ask_password()
         if password is None:
             return
 
-        # Расшифровка
         self.console.print()
 
         with self.progress.show_spinner(self.t('crypto', 'decrypting')) as live:
@@ -202,19 +166,17 @@ class MainMenu:
         self._show_title()
         self.prompts.print_label(self.t('menu', 'encrypt_file'))
 
-        # Ввод пути к файлу
         filepath_str = self.prompts.path_input(self.t('crypto', 'select_file'))
         if filepath_str is None:
             return
 
         filepath = expand_path(filepath_str)
 
-        if not filepath.exists():
+        if not filepath.exists() or not filepath.is_file():
             self.prompts.print_error(self.t('crypto', 'file_not_found'))
             self.prompts.wait_for_key()
             return
 
-        # Проверить размер
         max_size = self.settings.get('network.max_file_size', 0)
         if max_size > 0:
             size_ok, size_msg = self.file_handler.check_file_size(filepath, max_size)
@@ -223,7 +185,6 @@ class MainMenu:
                 self.prompts.wait_for_key()
                 return
 
-        # Показать инфо о файле
         file_info = self.file_handler.get_file_info(filepath)
         if file_info:
             self.console.print()
@@ -231,9 +192,7 @@ class MainMenu:
             self.prompts.print_kv(self.t('network', 'file_size'), file_info['size_formatted'])
             self.console.print()
 
-        # Маскировка
         masquerade_ext = None
-
         masquerade_choices = [
             self.t('crypto', 'masquerade_no'),
             self.t('crypto', 'masquerade_yes'),
@@ -250,18 +209,15 @@ class MainMenu:
             if masquerade_ext is None:
                 return
 
-        # Ввод пароля
         password = self._ask_password()
         if password is None:
             return
 
-        # Путь для сохранения
         files_dir = Path(self.settings.get('paths.files_dir', '.'))
         output_path = self.file_handler.prepare_output_path(
             filepath, files_dir, masquerade=masquerade_ext
         )
 
-        # Шифрование с прогрессбаром
         self.console.print()
 
         progress = self.progress.show_progress_bar(
@@ -288,21 +244,7 @@ class MainMenu:
         if success:
             self.prompts.print_success(self.t('crypto', 'encrypted_success'))
             self.prompts.print_kv(self.t('crypto', 'saved_to'), str(output_path))
-
-            # SHA256
-            show_sha = self.settings.get('encryption.show_sha256', 'ask')
-
-            if show_sha == 'always' and result:
-                self.prompts.print_kv(self.t('crypto', 'sha256_hash'), result)
-            elif show_sha == 'ask':
-                self.console.print()
-                show = self.prompts.confirm(
-                    f"   {self.t('crypto', 'sha256_hash').rstrip(':')}?",
-                    default=False,
-                    auto_enter=True
-                )
-                if show and result:
-                    self.prompts.print_kv(self.t('crypto', 'sha256_hash'), result)
+            self._maybe_show_sha256_hash(result)
         else:
             self.prompts.print_error(f"{self.t('common', 'error')}: {result}")
 
@@ -319,7 +261,6 @@ class MainMenu:
         self._show_title()
         self.prompts.print_label(self.t('menu', 'decrypt_file'))
 
-        # Показать список зашифрованных файлов
         files_dir = Path(self.settings.get('paths.files_dir', '.'))
         encrypted_files = self.file_handler.get_encrypted_files(files_dir)
 
@@ -329,24 +270,21 @@ class MainMenu:
                 info = self.file_handler.get_file_info(f)
                 if info:
                     file_infos.append(info)
-
             if file_infos:
                 self.table.show_file_list(file_infos)
                 self.console.print()
 
-        # Ввод пути
         filepath_str = self.prompts.path_input(self.t('crypto', 'select_file'))
         if filepath_str is None:
             return
 
         filepath = expand_path(filepath_str)
 
-        if not filepath.exists():
+        if not filepath.exists() or not filepath.is_file():
             self.prompts.print_error(self.t('crypto', 'file_not_found'))
             self.prompts.wait_for_key()
             return
 
-        # Показать инфо
         file_info = self.file_handler.get_file_info(filepath)
         if file_info:
             self.console.print()
@@ -354,16 +292,13 @@ class MainMenu:
             self.prompts.print_kv(self.t('network', 'file_size'), file_info['size_formatted'])
             self.console.print()
 
-        # Ввод пароля
         password = self._ask_password()
         if password is None:
             return
 
-        # Путь для сохранения
         output_name = self.file_handler.get_decrypted_name(filepath)
         output_path = filepath.parent / output_name
 
-        # Расшифровка с прогрессбаром
         self.console.print()
 
         progress = self.progress.show_progress_bar(
@@ -397,13 +332,82 @@ class MainMenu:
         self.prompts.wait_for_key()
 
     # ==========================================
-    #  Маскировка расширений
+    #  Вспомогательные
     # ==========================================
+
+    def _ask_password(self) -> Optional[str]:
+        """Запросить пароль"""
+        password = self.prompts.text_input(
+            self.t('crypto', 'enter_password'),
+            password=True
+        )
+
+        if password is None:
+            return None
+
+        if not password.strip():
+            password = self.settings.get_default_password()
+
+        return password
+
+    def _maybe_show_sha256_text(self, text: str):
+        """Показать SHA256 для текста если нужно"""
+        show_sha = self.settings.get('encryption.show_sha256', 'ask')
+
+        if show_sha == 'always':
+            sha_hash = self.crypto.calculate_text_hash(text)
+            self.prompts.print_kv(self.t('crypto', 'sha256_hash'), sha_hash)
+            self.console.print()
+        elif show_sha == 'ask':
+            show = self.prompts.confirm(
+                self.t('crypto', 'show_sha256'),
+                default=False,
+                auto_enter=True
+            )
+            if show:
+                sha_hash = self.crypto.calculate_text_hash(text)
+                self.prompts.print_kv(self.t('crypto', 'sha256_hash'), sha_hash)
+                self.console.print()
+
+    def _maybe_show_sha256_hash(self, sha_hash: str):
+        """Показать SHA256 хеш если нужно"""
+        show_sha = self.settings.get('encryption.show_sha256', 'ask')
+
+        if show_sha == 'always' and sha_hash:
+            self.prompts.print_kv(self.t('crypto', 'sha256_hash'), sha_hash)
+        elif show_sha == 'ask':
+            self.console.print()
+            show = self.prompts.confirm(
+                self.t('crypto', 'show_sha256'),
+                default=False,
+                auto_enter=True
+            )
+            if show and sha_hash:
+                self.prompts.print_kv(self.t('crypto', 'sha256_hash'), sha_hash)
+
+    def _try_copy_clipboard(self, text: str):
+        """Попробовать скопировать в буфер обмена"""
+        try:
+            import subprocess
+
+            for cmd in [['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input'], ['wl-copy']]:
+                try:
+                    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    process.communicate(text.encode('utf-8'))
+                    if process.returncode == 0:
+                        if self.language == 'ru':
+                            self.prompts.print_success("Скопировано в буфер обмена")
+                        else:
+                            self.prompts.print_success("Copied to clipboard")
+                        return
+                except FileNotFoundError:
+                    continue
+        except Exception:
+            pass
 
     def _select_masquerade_extension(self) -> Optional[str]:
         """Выбрать расширение для маскировки"""
         extensions = get_masquerade_extensions()
-
         choices = [f"{ext} - {desc}" for ext, desc in extensions]
 
         result = self.prompts.select(
@@ -417,7 +421,6 @@ class MainMenu:
         idx = choices.index(result)
         selected_ext = extensions[idx][0]
 
-        # Предупреждение для сжимаемых расширений
         if is_compressible_extension(selected_ext):
             self.console.print()
             self.prompts.print_warning(self.t('crypto', 'extension_warning'))
@@ -435,31 +438,11 @@ class MainMenu:
         return selected_ext
 
     # ==========================================
-    #  Ввод пароля
-    # ==========================================
-
-    def _ask_password(self) -> Optional[str]:
-        """Запросить пароль или использовать пароль по умолчанию"""
-        password = self.prompts.text_input(
-            self.t('crypto', 'enter_password'),
-            password=True
-        )
-
-        if password is None:
-            return None
-
-        # Если пароль пустой, использовать пароль по умолчанию
-        if not password.strip():
-            password = self.settings.get_default_password()
-
-        return password
-
-    # ==========================================
     #  Сетевое меню
     # ==========================================
 
     def _network_menu(self):
-        """Меню передачи файлов по сети"""
+        """Меню передачи файлов"""
         clear_screen()
         self._show_title()
         self.prompts.print_label(self.t('network', 'mode_prompt'))
@@ -480,24 +463,22 @@ class MainMenu:
             self._network_receive()
 
     def _network_send(self):
-        """Отправка файла по сети"""
+        """Отправка файла"""
         clear_screen()
         self._show_title()
         self.prompts.print_label(self.t('network', 'mode_send'))
 
-        # Выбор файла
         filepath_str = self.prompts.path_input(self.t('network', 'select_file'))
         if filepath_str is None:
             return
 
         filepath = expand_path(filepath_str)
 
-        if not filepath.exists():
+        if not filepath.exists() or not filepath.is_file():
             self.prompts.print_error(self.t('crypto', 'file_not_found'))
             self.prompts.wait_for_key()
             return
 
-        # Инфо о файле
         file_info = self.file_handler.get_file_info(filepath)
         if file_info:
             self.console.print()
@@ -506,9 +487,7 @@ class MainMenu:
             self.prompts.print_kv(self.t('network', 'file_size'), file_info['size_formatted'])
             self.console.print()
 
-        # Проверить - зашифрован ли уже
         already_encrypted = is_encrypted_file(filepath)
-
         encrypt_before_send = False
         send_password = None
 
@@ -516,16 +495,12 @@ class MainMenu:
             self.prompts.print_info(self.t('network', 'already_encrypted'))
             self.console.print()
         else:
-            # Спросить о шифровании
             encrypt_choices = [
                 self.t('network', 'encrypt_before_send'),
                 self.t('network', 'send_without_encryption'),
             ]
 
-            encrypt_result = self.prompts.select("", choices=[
-                self.t('network', 'encrypt_before_send'),
-                self.t('network', 'send_without_encryption'),
-            ])
+            encrypt_result = self.prompts.select("", choices=encrypt_choices)
 
             if encrypt_result == self.t('network', 'encrypt_before_send'):
                 encrypt_before_send = True
@@ -533,7 +508,6 @@ class MainMenu:
                 if send_password is None:
                     return
 
-        # Показывать ник
         show_nickname = self.prompts.confirm(
             self.t('network', 'show_nickname'),
             default=True,
@@ -543,7 +517,6 @@ class MainMenu:
         if show_nickname is None:
             return
 
-        # Ввод IP адреса
         self.console.print()
 
         while True:
@@ -551,7 +524,6 @@ class MainMenu:
             if ip is None:
                 return
 
-            # Проверить раскладку
             if detect_russian_layout(ip):
                 self.prompts.print_warning(self.t('common', 'change_layout'))
                 continue
@@ -561,33 +533,29 @@ class MainMenu:
             else:
                 self.prompts.print_error(self.t('network', 'invalid_ip'))
 
-        # Отправить файл
         self.console.print()
         self.prompts.print_info(f"{self.t('network', 'connecting')} {ip}...")
 
-        asyncio.run(self._async_send_file(
-            filepath, ip.strip(), encrypt_before_send,
-            send_password, show_nickname
-        ))
+        try:
+            asyncio.run(self._async_send_file(
+                filepath, ip.strip(), encrypt_before_send,
+                send_password, show_nickname
+            ))
+        except Exception as e:
+            self.prompts.print_error(f"{self.t('common', 'error')}: {str(e)}")
 
         self.prompts.wait_for_key()
 
     async def _async_send_file(self, filepath: Path, ip: str,
-                               encrypt: bool, password: Optional[str],
-                               show_nickname: bool):
-        """Асинхронная отправка файла"""
+                                encrypt: bool, password: Optional[str],
+                                show_nickname: bool):
+        """Асинхронная отправка"""
         from core.network import get_network_transfer
 
         transfer = get_network_transfer()
-
-        # Колбэки
         file_size = filepath.stat().st_size
 
-        progress = self.progress.show_progress_bar(
-            self.t('network', 'sending'),
-            file_size
-        )
-
+        progress = self.progress.show_progress_bar(self.t('network', 'sending'), file_size)
         task_id = None
 
         async def on_progress(percent, sent, total, speed):
@@ -596,12 +564,11 @@ class MainMenu:
                 progress.update(task_id, completed=sent)
 
         async def on_complete(success, message):
+            self.console.print()
             if success:
-                self.console.print()
                 self.prompts.print_success(self.t('network', 'sent_success'))
             else:
-                self.console.print()
-                self.prompts.print_error(f"{self.t('network', 'sent_failed')} {message}")
+                self.prompts.print_error(f"{self.t('network', 'sent_failed')}: {message}")
 
         async def on_error(error):
             self.console.print()
@@ -613,8 +580,6 @@ class MainMenu:
         async def on_connection_change(connected, message):
             if not connected:
                 self.prompts.print_warning(self.t('network', 'connection_lost'))
-            else:
-                self.prompts.print_info(message)
 
         transfer.on_progress = on_progress
         transfer.on_complete = on_complete
@@ -632,12 +597,11 @@ class MainMenu:
             )
 
     def _network_receive(self):
-        """Приём файлов по сети"""
+        """Приём файлов"""
         clear_screen()
         self._show_title()
         self.prompts.print_label(self.t('network', 'mode_receive'))
 
-        # Показать IP
         local_ip = get_local_ip()
         self.prompts.print_kv(self.t('network', 'your_ip'), local_ip)
         self.console.print()
@@ -649,74 +613,48 @@ class MainMenu:
         except KeyboardInterrupt:
             self.console.print()
             self.prompts.print_info(self.t('network', 'transfer_cancelled'))
+            self.prompts.wait_for_key()
 
     async def _async_receive_files(self):
-        """Асинхронный приём файлов"""
+        """Асинхронный приём"""
         from core.network import get_network_transfer
 
         transfer = get_network_transfer()
         files_dir = Path(self.settings.get('paths.files_dir', '.'))
 
         async def on_request(request):
-            """Обработка входящего запроса"""
             self.console.print()
             self.prompts.print_label(self.t('network', 'incoming_request'))
 
-            # Показать информацию
-            self.prompts.print_kv(
-                self.t('network', 'sender_ip'),
-                request['ip']
-            )
+            self.prompts.print_kv(self.t('network', 'sender_ip'), request['ip'])
 
-            # Расшифровать ник
             if request.get('show_nickname') and request.get('nickname'):
                 try:
-                    from core.crypto import get_crypto_instance
-                    crypto = get_crypto_instance()
-                    nickname = crypto.decrypt_nickname(request['nickname'])
+                    nickname = self.crypto.decrypt_nickname(request['nickname'])
                     if nickname:
-                        self.prompts.print_kv(
-                            self.t('network', 'sender_nickname'),
-                            nickname
-                        )
-                except:
+                        self.prompts.print_kv(self.t('network', 'sender_nickname'), nickname)
+                except Exception:
                     pass
 
-            self.prompts.print_kv(
-                self.t('network', 'file_name'),
-                request['filename']
-            )
-            self.prompts.print_kv(
-                self.t('network', 'file_size'),
-                format_size(request['file_size'])
-            )
-            self.prompts.print_kv(
-                self.t('network', 'sent_at'),
-                request['timestamp'].strftime('%H:%M:%S')
-            )
+            self.prompts.print_kv(self.t('network', 'file_name'), request['filename'])
+            self.prompts.print_kv(self.t('network', 'file_size'), format_size(request['file_size']))
+            self.prompts.print_kv(self.t('network', 'sent_at'), request['timestamp'].strftime('%H:%M:%S'))
 
             self.console.print()
 
-            # Спросить пользователя
             accept_choices = [
                 self.t('network', 'yes'),
                 self.t('network', 'no'),
                 self.t('network', 'blacklist'),
             ]
 
-            result = self.prompts.select(
-                self.t('network', 'accept_file'),
-                choices=accept_choices
-            )
+            result = self.prompts.select(self.t('network', 'accept_file'), choices=accept_choices)
 
             if result == self.t('network', 'yes'):
-                # Принять файл
                 save_path = files_dir / request['filename']
                 await transfer.accept_transfer(save_path)
-
             elif result == self.t('network', 'blacklist'):
-                # Добавить в чёрный список
-                duration = await self._ask_blacklist_duration()
+                duration = self._ask_blacklist_duration()
                 if duration:
                     await transfer.reject_transfer(blacklist=True, duration=duration)
                     self.prompts.print_success(self.t('network', 'sender_blacklisted'))
@@ -726,42 +664,34 @@ class MainMenu:
                 await transfer.reject_transfer()
                 self.prompts.print_info(self.t('network', 'transfer_cancelled'))
 
-        async def on_progress(percent, received, total, speed):
-            # Прогресс обрабатывается через rich progress
-            pass
-
         async def on_complete(success, message):
             self.console.print()
             if success:
                 self.prompts.print_success(self.t('network', 'received_success'))
-                self.prompts.print_info(message)
+                self.prompts.print_info(f"   {message}")
             else:
                 self.prompts.print_error(message)
 
         async def on_error(error):
             self.console.print()
-            if "too many" in str(error).lower():
-                self.prompts.print_warning(self.t('network', 'too_many_requests'))
-            else:
-                self.prompts.print_error(f"{self.t('common', 'error')}: {error}")
+            self.prompts.print_error(f"{self.t('common', 'error')}: {error}")
 
         async def on_connection_change(connected, message):
             if connected:
-                self.prompts.print_success(message)
-            else:
-                self.prompts.print_warning(self.t('network', 'connection_lost'))
+                self.prompts.print_success(f"   {message}")
 
         transfer.on_request = on_request
-        transfer.on_progress = on_progress
         transfer.on_complete = on_complete
         transfer.on_error = on_error
         transfer.on_connection_change = on_connection_change
 
         await transfer.start_receiving(save_dir=files_dir)
 
-    async def _ask_blacklist_duration(self) -> Optional[str]:
-        """Спросить длительность блокировки"""
+    def _ask_blacklist_duration(self) -> Optional[str]:
+        """Длительность блокировки"""
         self.prompts.print_label(self.t('network', 'blacklist_duration'))
+
+        import re
 
         choices_data = [
             {"name": self.t('network', 'blacklist_5min'), "value": "5m"},
@@ -772,10 +702,7 @@ class MainMenu:
             {"name": self.t('network', 'blacklist_custom'), "value": "custom"},
         ]
 
-        result = self.prompts.select(
-            "",
-            choices=[c["name"] for c in choices_data]
-        )
+        result = self.prompts.select("", choices=[c["name"] for c in choices_data])
 
         if result is None:
             return None
@@ -783,17 +710,11 @@ class MainMenu:
         for c in choices_data:
             if c["name"] == result:
                 if c["value"] == "custom":
-                    custom = self.prompts.text_input(
-                        self.t('network', 'custom_duration_input')
-                    )
-
+                    custom = self.prompts.text_input(self.t('network', 'custom_duration_input'))
                     if custom is None:
                         return None
-
-                    # Валидация формата
-                    import re
-                    if re.match(r'^\d+[smhdсмчд]$', custom.lower()):
-                        return custom.lower()
+                    if re.match(r'^\d+[smhd смчд]$', custom.strip().lower()):
+                        return custom.strip().lower()
                     else:
                         self.prompts.print_error(self.t('network', 'invalid_duration'))
                         return None
@@ -813,15 +734,10 @@ class MainMenu:
             self._show_title()
             self.prompts.print_label(self.t('menu', 'settings'))
 
-            lang = self.language
-
-            if lang == 'ru':
+            if self.language == 'ru':
                 choices = [
                     "Сменить язык",
                     "Сменить тему",
-                    "Формат даты",
-                    "Редактор",
-                    "Уровень шифрования",
                     "Отображение SHA256",
                     "Пароль по умолчанию",
                     "Директория файлов",
@@ -835,9 +751,6 @@ class MainMenu:
                 choices = [
                     "Change language",
                     "Change theme",
-                    "Date format",
-                    "Editor",
-                    "Encryption strength",
                     "SHA256 display",
                     "Default password",
                     "Files directory",
@@ -860,24 +773,18 @@ class MainMenu:
             elif idx == 1:
                 self._setting_theme()
             elif idx == 2:
-                self._setting_date_format()
-            elif idx == 3:
-                self._setting_editor()
-            elif idx == 4:
-                self._setting_encryption()
-            elif idx == 5:
                 self._setting_sha256()
-            elif idx == 6:
+            elif idx == 3:
                 self._setting_password()
-            elif idx == 7:
+            elif idx == 4:
                 self._setting_files_dir()
-            elif idx == 8:
+            elif idx == 5:
                 self._setting_max_size()
-            elif idx == 9:
+            elif idx == 6:
                 self._setting_nickname()
-            elif idx == 10:
+            elif idx == 7:
                 self._setting_blacklist()
-            elif idx == 11:
+            elif idx == 8:
                 self._setting_reset()
 
     def _setting_language(self):
@@ -887,11 +794,8 @@ class MainMenu:
             {"name": "Русский", "value": "ru"},
         ]
 
-        result = self.prompts.select(
-            "",
-            choices=[c["name"] for c in choices],
-            default="English" if self.language == "en" else "Русский"
-        )
+        current = "English" if self.language == "en" else "Русский"
+        result = self.prompts.select("", choices=[c["name"] for c in choices], default=current)
 
         if result is None:
             return
@@ -906,19 +810,13 @@ class MainMenu:
 
     def _setting_theme(self):
         """Сменить тему"""
-        from ui.setup import SetupWizard
-
         theme_list = get_theme_list()
         theme_names = [t[1] for t in theme_list]
         theme_keys = [t[0] for t in theme_list]
 
         current_idx = theme_keys.index(self.theme_name) if self.theme_name in theme_keys else 0
 
-        result = self.prompts.select(
-            "",
-            choices=theme_names,
-            default=theme_names[current_idx]
-        )
+        result = self.prompts.select("", choices=theme_names, default=theme_names[current_idx])
 
         if result is None:
             return
@@ -926,14 +824,14 @@ class MainMenu:
         idx = theme_names.index(result)
         selected_key = theme_keys[idx]
 
-        # Предпросмотр
         self.prompts.show_preview(selected_key)
 
-        confirm = self.prompts.confirm(
-            self.t('setup', 'save_confirm') if self.language == 'en' else "Применить?",
-            default=True,
-            auto_enter=True
-        )
+        if self.language == 'ru':
+            msg = "Применить?"
+        else:
+            msg = "Apply?"
+
+        confirm = self.prompts.confirm(msg, default=True, auto_enter=True)
 
         if confirm:
             self.theme_name = selected_key
@@ -943,76 +841,7 @@ class MainMenu:
             self.settings.save()
             self.prompts = create_prompts(self.language, self.theme_name)
             self.progress = create_progress_display(self.theme_name)
-
-    def _setting_date_format(self):
-        """Сменить формат даты"""
-        choices_data = [
-            {"name": self.t('setup', 'date_human'), "value": "human"},
-            {"name": self.t('setup', 'date_iso'), "value": "iso"},
-            {"name": self.t('setup', 'date_short'), "value": "short"},
-        ]
-
-        current = self.settings.get('date_format', 'human')
-        current_name = choices_data[0]["name"]
-        for c in choices_data:
-            if c["value"] == current:
-                current_name = c["name"]
-                break
-
-        result = self.prompts.select("", choices=[c["name"] for c in choices_data], default=current_name)
-
-        if result:
-            for c in choices_data:
-                if c["name"] == result:
-                    self.settings.set('date_format', c["value"])
-                    self.settings.save()
-                    break
-
-    def _setting_editor(self):
-        """Сменить редактор"""
-        editors = ["nano", "vim", "nvim", "micro", "vi", "emacs", "code", "helix"]
-        available = []
-        for editor in editors:
-            if os.system(f"which {editor} > /dev/null 2>&1") == 0:
-                available.append(editor)
-
-        if not available:
-            available = ["nano"]
-
-        current = self.settings.get('editor', 'nano')
-
-        result = self.prompts.select("", choices=available, default=current if current in available else available[0])
-
-        if result:
-            self.settings.set('editor', result)
-            self.settings.save()
-
-    def _setting_encryption(self):
-        """Сменить уровень шифрования"""
-        choices_data = [
-            {"name": self.t('setup', 'encryption_standard'), "value": "standard"},
-            {"name": self.t('setup', 'encryption_strong'), "value": "strong"},
-            {"name": self.t('setup', 'encryption_maximum'), "value": "maximum"},
-        ]
-
-        current = self.settings.get('encryption.strength', 'standard')
-        current_name = choices_data[0]["name"]
-        for c in choices_data:
-            if c["value"] == current:
-                current_name = c["name"]
-                break
-
-        result = self.prompts.select("", choices=[c["name"] for c in choices_data], default=current_name)
-
-        if result:
-            for c in choices_data:
-                if c["name"] == result:
-                    iterations_map = {'standard': 100000, 'strong': 500000, 'maximum': 1000000}
-                    self.settings.set('encryption.strength', c["value"])
-                    self.settings.set('encryption.iterations', iterations_map[c["value"]])
-                    self.settings.save()
-                    self.crypto = get_crypto_instance()
-                    break
+            self.table = TableDisplay(self.theme_name)
 
     def _setting_sha256(self):
         """Настройка SHA256"""
@@ -1039,7 +868,7 @@ class MainMenu:
                     break
 
     def _setting_password(self):
-        """Сменить пароль по умолчанию"""
+        """Сменить пароль"""
         if self.language == 'ru':
             choices = ["Установить новый пароль", "Сбросить на стандартный (dimasbotyara)", self.t('common', 'back')]
         else:
@@ -1055,8 +884,7 @@ class MainMenu:
         if idx == 0:
             while True:
                 password = self.prompts.text_input(
-                    self.t('setup', 'default_password_input'),
-                    password=True
+                    self.t('setup', 'default_password_input'), password=True
                 )
                 if password is None:
                     return
@@ -1064,8 +892,7 @@ class MainMenu:
                     continue
 
                 confirm = self.prompts.text_input(
-                    self.t('setup', 'default_password_confirm'),
-                    password=True
+                    self.t('setup', 'default_password_confirm'), password=True
                 )
                 if confirm is None:
                     return
@@ -1076,14 +903,14 @@ class MainMenu:
                     break
                 else:
                     self.prompts.print_error(self.t('setup', 'password_mismatch'))
+            self.prompts.wait_for_key()
         elif idx == 1:
             self.settings.set_default_password("dimasbotyara")
             self.prompts.print_success(self.t('setup', 'saved'))
-
-        self.prompts.wait_for_key()
+            self.prompts.wait_for_key()
 
     def _setting_files_dir(self):
-        """Сменить директорию файлов"""
+        """Сменить директорию"""
         new_path = self.prompts.path_input(
             self.t('setup', 'custom_path_input'),
             default=self.settings.get('paths.files_dir', ''),
@@ -1099,11 +926,11 @@ class MainMenu:
             self.prompts.wait_for_key()
 
     def _setting_max_size(self):
-        """Сменить максимальный размер файла"""
+        """Сменить макс. размер"""
         choices_data = [
-            {"name": self.t('setup', 'max_file_size_1gb'), "value": 1 * 1024 ** 3},
-            {"name": self.t('setup', 'max_file_size_5gb'), "value": 5 * 1024 ** 3},
-            {"name": self.t('setup', 'max_file_size_10gb'), "value": 10 * 1024 ** 3},
+            {"name": self.t('setup', 'max_file_size_1gb'), "value": 1 * 1024**3},
+            {"name": self.t('setup', 'max_file_size_5gb'), "value": 5 * 1024**3},
+            {"name": self.t('setup', 'max_file_size_10gb'), "value": 10 * 1024**3},
             {"name": self.t('setup', 'max_file_size_unlimited'), "value": 0},
             {"name": self.t('setup', 'max_file_size_custom'), "value": -1},
         ]
@@ -1118,7 +945,7 @@ class MainMenu:
                         if custom:
                             try:
                                 size_gb = float(custom.replace(',', '.'))
-                                self.settings.set('network.max_file_size', int(size_gb * 1024 ** 3))
+                                self.settings.set('network.max_file_size', int(size_gb * 1024**3))
                                 self.settings.save()
                             except ValueError:
                                 self.prompts.print_error("Invalid number")
@@ -1148,13 +975,12 @@ class MainMenu:
 
         if not blacklist:
             if self.language == 'ru':
-                self.prompts.print_info("   Чёрный список пуст")
+                self.prompts.print_info("Чёрный список пуст")
             else:
-                self.prompts.print_info("   Blacklist is empty")
+                self.prompts.print_info("Blacklist is empty")
             self.prompts.wait_for_key()
             return
 
-        # Показать список
         rows = []
         ips = list(blacklist.keys())
 
@@ -1166,23 +992,14 @@ class MainMenu:
             if until == 'permanent':
                 until_str = "Permanent" if self.language == 'en' else "Навсегда"
             else:
-                try:
-                    until_dt = datetime.fromisoformat(until)
-                    until_str = self.settings.format_date(until_dt)
-                except:
-                    until_str = until
+                until_str = until[:19]
 
             rows.append([ip, until_str, added[:19]])
 
-        if self.language == 'ru':
-            columns = ["IP", "До", "Добавлен"]
-        else:
-            columns = ["IP", "Until", "Added"]
-
+        columns = ["IP", "Until", "Added"] if self.language == 'en' else ["IP", "До", "Добавлен"]
         self.table.show_table("Blacklist", columns, rows)
         self.console.print()
 
-        # Опции
         if self.language == 'ru':
             choices = ["Удалить запись", "Очистить всё", self.t('common', 'back')]
         else:
@@ -1196,7 +1013,6 @@ class MainMenu:
         idx = choices.index(result)
 
         if idx == 0:
-            # Удалить запись
             ip_to_remove = self.prompts.select("", choices=ips)
             if ip_to_remove:
                 del blacklist[ip_to_remove]
@@ -1204,12 +1020,8 @@ class MainMenu:
                 self.settings.save()
                 self.prompts.print_success(self.t('setup', 'saved'))
         elif idx == 1:
-            # Очистить всё
-            confirm = self.prompts.confirm(
-                self.t('setup', 'save_confirm'),
-                default=False,
-                auto_enter=True
-            )
+            msg = "Are you sure?" if self.language == 'en' else "Вы уверены?"
+            confirm = self.prompts.confirm(msg, default=False, auto_enter=True)
             if confirm:
                 self.settings.set('network.blacklist', {})
                 self.settings.save()
@@ -1219,19 +1031,14 @@ class MainMenu:
 
     def _setting_reset(self):
         """Сбросить настройки"""
-        if self.language == 'ru':
-            msg = "Вы уверены? Все настройки будут сброшены"
-        else:
-            msg = "Are you sure? All settings will be reset"
+        msg = "Are you sure? All settings will be reset" if self.language == 'en' else "Вы уверены? Все настройки будут сброшены"
 
         confirm = self.prompts.confirm(msg, default=False, auto_enter=True)
 
         if confirm:
-            # Удалить конфиг
             if self.settings.config_path and self.settings.config_path.exists():
                 self.settings.config_path.unlink()
 
-            # Удалить файл пароля
             if self.settings.config_path:
                 pw_file = self.settings.config_path.parent / '.default_password'
                 if pw_file.exists():
@@ -1240,9 +1047,9 @@ class MainMenu:
             self.prompts.print_success(self.t('setup', 'saved'))
 
             if self.language == 'ru':
-                self.prompts.print_info("   Перезапустите приложение для повторной настройки")
+                self.prompts.print_info("Перезапустите приложение")
             else:
-                self.prompts.print_info("   Restart the app to run setup again")
+                self.prompts.print_info("Restart the app to run setup again")
 
             self.prompts.wait_for_key()
             sys.exit(0)
