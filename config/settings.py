@@ -1,9 +1,37 @@
 import os
 import re
 import toml
+import tempfile
 from pathlib import Path
 from typing import Optional, Dict, Any
 from datetime import datetime, timedelta
+
+
+# Уровни силы шифрования (число итераций PBKDF2)
+ENCRYPTION_STRENGTH_ITERATIONS = {
+    'standard': 100000,
+    'strong': 500000,
+    'maximum': 1000000,
+}
+DEFAULT_ITERATIONS = 100000
+
+
+def _strip_none(value: Any) -> Any:
+    """Рекурсивно убрать ключи со значением None (toml их не поддерживает)"""
+    if isinstance(value, dict):
+        return {k: _strip_none(v) for k, v in value.items() if v is not None}
+    return value
+
+
+def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """Слияние словарей: override выигрывает, вложенные словари сливаются"""
+    result = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
 
 
 class Settings:
@@ -41,25 +69,58 @@ class Settings:
 
         try:
             with open(config_path, 'r', encoding='utf-8') as f:
-                self.config = toml.load(f)
+                loaded = toml.load(f)
+            if not isinstance(loaded, dict):
+                raise ValueError("Config root must be a TOML table")
+            # Дополнить отсутствующие ключи значениями по умолчанию,
+            # чтобы старые/частичные конфиги не ломали код.
+            self.config = _deep_merge(self.get_default_config(), loaded)
             return True
         except Exception:
             self.config = self.get_default_config()
             return False
 
     def save(self) -> bool:
-        """Сохранить конфигурацию"""
+        """Сохранить конфигурацию (атомарно: сначала во временный файл)"""
         if not self.config_path:
             return False
 
+        tmp_path = None
         try:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
 
-            with open(self.config_path, 'w', encoding='utf-8') as f:
-                toml.dump(self.config, f)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(self.config_path.parent),
+                prefix='.config.',
+                suffix='.tmp',
+            )
+            tmp_path = Path(tmp_name)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                toml.dump(_strip_none(self.config), f)
+            os.replace(tmp_path, self.config_path)
+            tmp_path = None
             return True
         except Exception:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink()
+                except Exception:
+                    pass
             return False
+
+    def get_iteration_count(self) -> int:
+        """Число итераций PBKDF2: явное значение или уровень силы"""
+        iterations = self.get('encryption.iterations')
+        if isinstance(iterations, int) and not isinstance(iterations, bool) and iterations > 0:
+            return iterations
+
+        strength = self.get('encryption.strength')
+        if isinstance(strength, str):
+            mapped = ENCRYPTION_STRENGTH_ITERATIONS.get(strength.lower())
+            if mapped:
+                return mapped
+
+        return DEFAULT_ITERATIONS
 
     def get(self, key: str, default: Any = None) -> Any:
         """Получить значение"""
@@ -80,7 +141,7 @@ class Settings:
         config = self.config
 
         for k in keys[:-1]:
-            if k not in config:
+            if not isinstance(config.get(k), dict):
                 config[k] = {}
             config = config[k]
 
@@ -128,15 +189,23 @@ class Settings:
         """Проверить IP в чёрном списке"""
         blacklist = self.get('network.blacklist', {})
 
-        if ip not in blacklist:
+        if not isinstance(blacklist, dict) or ip not in blacklist:
             return None
 
-        until = blacklist[ip].get('until')
+        entry = blacklist.get(ip)
+        if not isinstance(entry, dict):
+            # Битая запись в конфиге: считаем, что блокировки нет
+            return None
+
+        until = entry.get('until')
         if until == 'permanent':
             return 'permanent'
 
         try:
-            until_dt = datetime.fromisoformat(until)
+            if isinstance(until, datetime):
+                until_dt = until
+            else:
+                until_dt = datetime.fromisoformat(str(until))
             if datetime.now() < until_dt:
                 return until_dt
             else:
@@ -150,15 +219,23 @@ class Settings:
     def add_to_blacklist(self, ip: str, duration: str) -> bool:
         """Добавить IP в чёрный список"""
         blacklist = self.get('network.blacklist', {})
+        if not isinstance(blacklist, dict):
+            blacklist = {}
+
+        if not isinstance(duration, str):
+            return False
+        duration = duration.strip().lower()
 
         if duration == 'permanent':
             until = 'permanent'
         else:
-            match = re.match(r'(\d+)([smhd]|[смчд])', duration.lower())
+            match = re.match(r'^(\d+)([smhd]|[смчд])$', duration)
             if not match:
                 return False
 
             amount = int(match.group(1))
+            if amount <= 0:
+                return False
             unit = match.group(2)
 
             unit_mapping = {
@@ -187,7 +264,9 @@ class Settings:
             if password_file.exists():
                 try:
                     with open(password_file, 'r', encoding='utf-8') as f:
-                        return f.read().strip()
+                        password = f.read().strip()
+                    if password:
+                        return password
                 except Exception:
                     pass
 

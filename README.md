@@ -63,15 +63,12 @@ On first launch, a setup wizard will guide you through the initial configuration
 
 1. **Language** — English or Russian
 2. **Theme** — choose from 7 color themes with live preview
-3. **Date format** — Human readable, ISO 8601, or short format
-4. **Default editor** — auto-detects installed editors (nano, vim, nvim, micro, etc.)
-5. **Encryption strength** — Standard (100k), Strong (500k), or Maximum (1M PBKDF2 iterations)
-6. **SHA256 display** — always show, never show, or ask each time for encrypted file hashes
-7. **Default password** — optionally set a password so you don't have to type it every time (defaults to `dimasbotyara` if skipped)
-8. **Config directory** — XDG Config, script directory, home directory, or custom path
-9. **Files directory** — where to save encrypted files by default
-10. **Maximum file size** — limit for accepting files (default 5 GB)
-11. **Network nickname** — your display name for LAN file transfers (sent encrypted)
+3. **SHA256 display** — always show, never show, or ask each time for encrypted file hashes
+4. **Default password** — optionally set a password so you don't have to type it every time (defaults to `dimasbotyara` if skipped)
+5. **Config directory** — XDG Config, script directory, home directory, or custom path
+6. **Files directory** — where to save encrypted files by default
+7. **Maximum file size** — limit for accepting files (default 5 GB, or unlimited)
+8. **Network nickname** — your display name for LAN file transfers (sent encrypted)
 
 A summary is shown before saving. You can accept or cancel.
 
@@ -100,6 +97,8 @@ Encrypt any text message with AES-256-CBC:
 5. Optionally view the SHA256 hash
 
 To decrypt, select **Decrypt text message** and paste the encrypted string.
+
+Encrypted text carries its own PBKDF2 iteration count, so it can be decrypted regardless of the current encryption settings on this machine. Strings encrypted by older versions (without the stored count) are decrypted with the configured iteration count.
 
 ## File encryption
 
@@ -150,14 +149,17 @@ All encrypted files use a custom binary format with the `BENC` magic bytes:
 Offset  Size     Description
 ------  -------  -----------
 0x00    4 bytes  Magic bytes: "BENC"
-0x04    2 bytes  Format version (currently 01 00)
-0x06    16 bytes Salt for PBKDF2 key derivation
-0x16    16 bytes IV (initialization vector) for AES-CBC
-0x26    8 bytes  Original file size (big-endian uint64)
-0x2E    2 bytes  Original filename length (big-endian uint16)
-0x30    N bytes  Original filename (UTF-8 encoded)
-0x30+N  ...      Encrypted file data (AES-256-CBC, 64KB chunks)
+0x04    2 bytes  Format version (currently 02 00)
+0x06    4 bytes  PBKDF2 iterations (big-endian uint32)
+0x0A    16 bytes Salt for PBKDF2 key derivation
+0x1A    16 bytes IV (initialization vector) for AES-CBC
+0x2A    8 bytes  Original file size (big-endian uint64)
+0x32    2 bytes  Original filename length (big-endian uint16)
+0x34    N bytes  Original filename (UTF-8 encoded)
+0x34+N  ...      Encrypted file data (AES-256-CBC, 64KB chunks)
 ```
+
+Legacy version 1 files (`01 00`) have no iterations field between the version and the salt; they remain readable using the configured iteration count. Because format v2 stores the iteration count in the header, files can be decrypted on any machine regardless of its current encryption settings. Decryption verifies the PKCS#7 padding and the expected plaintext size, so a wrong password or a truncated file is reported as an error instead of producing a garbage output file. Empty files are supported too.
 
 The app can detect encrypted files by checking for the `BENC` magic bytes, regardless of the file extension. This means masqueraded files are still recognized as encrypted.
 
@@ -193,7 +195,7 @@ If multiple transfer requests arrive while you're handling one, they are queued 
 
 ### Spam protection
 
-If the same IP address sends more than 2 requests within 5 minutes, the IP is automatically flagged. You'll be prompted to blacklist them.
+If the same IP address sends more than 2 requests within 5 minutes, the third request is rejected and the IP is automatically blacklisted permanently. Blacklisted IPs are rejected immediately on every incoming transfer request.
 
 ### Blacklist
 
@@ -230,6 +232,7 @@ Network nicknames are encrypted using the fixed key `enc_nickname_botyaraenc` be
 The network module supports:
 
 - Automatic reconnection (up to 5 attempts)
+- The sender waits for an explicit acceptance from the recipient before sending any chunks, and waits for the recipient's completion confirmation afterwards
 - Graceful disconnection handling
 - Transfer cancellation (both sender and receiver side)
 - Auto-cleanup of partial files on cancellation or error
@@ -241,9 +244,6 @@ All settings can be changed after setup from the **Settings** menu:
 
 - **Change language** — switch between English and Russian
 - **Change theme** — switch theme with live preview
-- **Date format** — human, ISO 8601, or short
-- **Editor** — change the default text editor
-- **Encryption strength** — change PBKDF2 iteration count
 - **SHA256 display** — always, never, or ask
 - **Default password** — set a new password or reset to default (`dimasbotyara`)
 - **Files directory** — change where encrypted files are saved
@@ -281,6 +281,14 @@ max_file_size = 5368709120
 
 The default password is stored separately in a `.default_password` file in the config directory for security. It is not included in the TOML config.
 
+The PBKDF2 iteration count used for new encryptions comes from `encryption.iterations` if set, otherwise from `encryption.strength` (`standard` = 100k, `strong` = 500k, `maximum` = 1M), otherwise 100k. Already-encrypted files and texts carry their own iteration count, so changing this setting never breaks decryption of existing data.
+
+If you chose a custom config directory during setup, point the `BOTYARAENC_CONFIG` environment variable at the config file (or its directory) so the app can find it on the next launch:
+
+```bash
+BOTYARAENC_CONFIG=/path/to/config.toml python main.py
+```
+
 ## Project structure
 
 ```
@@ -305,9 +313,10 @@ botyaraenc/
 │   ├── setup.py            First-run setup wizard (11 steps)
 │   ├── menu.py             Main menu, all operations, settings menu
 │   └── prompts.py          Interactive prompts, progress bars, tables
-└── utils/
-    ├── __init__.py         Utils module init
-    └── helpers.py          Path utils, IP validation, size formatting
+├── utils/
+│   ├── __init__.py         Utils module init
+│   └── helpers.py          Path utils, IP validation, size formatting
+└── tests/                  Unit/integration tests (python -m unittest discover -s tests)
 ```
 
 ## Dependencies

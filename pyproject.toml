@@ -1,6 +1,6 @@
 [build-system]
 requires = ["setuptools>=65.0", "wheel"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "botyaraenc"
@@ -19,3 +19,7 @@ dependencies = [
 
 [project.scripts]
 botyaraenc = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]
+packages = ["config", "core", "ui", "utils"]

@@ -6,6 +6,7 @@ notes.db
 
 # Config
 config.toml
+.default_password
 
 # Python cache
 __pycache__/
@@ -156,4 +157,5 @@ Desktop.ini
 
 # Encrypted files
 *.enc
+*.enc.tmp
 encrypted_files/

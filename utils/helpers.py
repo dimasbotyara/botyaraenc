@@ -1,6 +1,8 @@
 import os
 import sys
 import re
+import math
+import ipaddress
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -21,11 +23,19 @@ def format_size(size_bytes: int) -> str:
 
 def parse_size(size_str: str) -> Optional[int]:
     """Парсить размер из строки (например, '5GB' -> байты)"""
-    match = re.match(r'(\d+(?:\.\d+)?)\s*(gb|mb|kb|b|гб|мб|кб|б)?', size_str.lower())
+    if not isinstance(size_str, str):
+        return None
+    # Строгая форма всей строки: "5GBJUNK" и "5abc" невалидны.
+    match = re.match(
+        r'^\s*(\d+(?:\.\d+)?)\s*(gb|mb|kb|tb|b|гб|мб|кб|тб|б)?\s*$',
+        size_str.lower(),
+    )
     if not match:
         return None
 
     amount = float(match.group(1))
+    if not math.isfinite(amount):
+        return None
     unit = match.group(2) or 'b'
 
     unit_mapping = {
@@ -41,12 +51,15 @@ def parse_size(size_str: str) -> Optional[int]:
 
 def validate_ip(ip: str) -> bool:
     """Проверить валидность IP адреса"""
-    pattern = re.compile(r'^(\d{1,3}\.){3}\d{1,3}$')
-    if not pattern.match(ip):
+    if not isinstance(ip, str):
         return False
-
-    parts = ip.split('.')
-    return all(0 <= int(part) <= 255 for part in parts)
+    try:
+        # IPv4Address отвергает ведущие нули ("192.168.001.1"),
+        # неполные адреса и значения октетов > 255.
+        ipaddress.IPv4Address(ip.strip())
+        return True
+    except Exception:
+        return False
 
 
 def get_file_extension(filename: str) -> str:
@@ -105,46 +118,76 @@ def ensure_directory(path: Path) -> bool:
 def get_local_ip() -> str:
     """Получить локальный IP адрес"""
     import socket
+    s = None
     try:
         # Создать UDP соединение (не отправляет данные)
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except:
+        return s.getsockname()[0]
+    except Exception:
         return "127.0.0.1"
+    finally:
+        if s is not None:
+            try:
+                s.close()
+            except Exception:
+                pass
 
 
 def truncate_string(text: str, max_length: int = 50) -> str:
     """Обрезать строку до максимальной длины"""
+    if max_length <= 0:
+        return ""
     if len(text) <= max_length:
         return text
+    if max_length < 3:
+        return text[:max_length]
     return text[:max_length - 3] + "..."
 
 
 def sanitize_filename(filename: str) -> str:
     """Очистить имя файла от недопустимых символов"""
-    # Удалить или заменить недопустимые символы
+    # Заменить управляющие символы и недопустимые символы
+    cleaned = ''.join('_' if ord(char) < 32 else char for char in str(filename))
     invalid_chars = '<>:"/\\|?*'
     for char in invalid_chars:
-        filename = filename.replace(char, '_')
-    return filename
+        cleaned = cleaned.replace(char, '_')
+    cleaned = cleaned.strip().rstrip('.')
+    # Пустое имя и спец-имена '.'/'..' нельзя использовать как имя файла
+    # внутри директории: '..' указывало бы на родительскую директорию.
+    if cleaned in ('', '.', '..'):
+        return 'file'
+    return cleaned
+
+
+def get_unique_path(path: Path) -> Path:
+    """Вернуть путь, не занятый существующим файлом (добавляя _1, _2, ...)"""
+    path = Path(path)
+    if not path.exists():
+        return path
+
+    suffix = path.suffix
+    stem = path.name[:-len(suffix)] if suffix else path.name
+    counter = 1
+    while True:
+        candidate = path.with_name(f"{stem}_{counter}{suffix}")
+        if not candidate.exists():
+            return candidate
+        counter += 1
 
 
 def is_encrypted_file(filepath: Path) -> bool:
     """Проверить, является ли файл зашифрованным"""
-    # Проверяем расширение .enc или магические байты
-    if filepath.suffix == '.enc':
-        return True
-
-    # Проверяем магические байты (первые байты файла)
+    # Расширение .enc само по себе ничего не значит: обычный файл,
+    # переименованный в .enc, не является зашифрованным. Решающими
+    # являются магические байты BENC (они есть и у маскированных файлов).
     try:
+        if not Path(filepath).is_file():
+            return False
         with open(filepath, 'rb') as f:
-            magic = f.read(8)
-            # Наша магическая последовательность для зашифрованных файлов
-            return magic[:4] == b'BENC'  # BotyaraENC
-    except:
+            magic = f.read(4)
+            return magic == b'BENC'  # BotyaraENC
+    except Exception:
         return False
 
 
@@ -162,12 +205,16 @@ def check_magic_bytes(data: bytes) -> Tuple[bool, bytes]:
     if data[:4] != b'BENC':
         return False, data
 
-    # Проверить версию
+    # Проверить версию: v1 без поля iterations, v2 с полем iterations (4 байта)
     version = data[4:6]
-    if version != b'\x01\x00':
-        return False, data
+    if version == b'\x01\x00':
+        return True, data[6:]
+    if version == b'\x02\x00':
+        if len(data) < 10:
+            return False, data
+        return True, data[10:]
 
-    return True, data[6:]
+    return False, data
 
 
 def format_transfer_speed(bytes_per_second: float) -> str:
@@ -177,7 +224,7 @@ def format_transfer_speed(bytes_per_second: float) -> str:
 
 def calculate_eta(bytes_remaining: int, bytes_per_second: float) -> str:
     """Рассчитать оставшееся время"""
-    if bytes_per_second == 0:
+    if bytes_per_second <= 0 or bytes_remaining < 0:
         return "∞"
 
     seconds = bytes_remaining / bytes_per_second

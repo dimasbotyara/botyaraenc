@@ -4,15 +4,19 @@ from typing import Optional, Dict, Any
 from rich.console import Console
 from config.themes import THEMES, get_theme_list
 from config.languages import get_text
-from config.settings import Settings
+from config.settings import Settings, settings as global_settings
 from ui.prompts import Prompts, create_prompts
 from utils.helpers import clear_screen, expand_path, ensure_directory, format_size
 
 
 class SetupWizard:
-    def __init__(self):
+    def __init__(self, settings_obj=None):
         self.console = Console()
-        self.settings = Settings()
+        # Работаем с тем же объектом настроек, что и всё приложение
+        # (по умолчанию — глобальный singleton). Отдельный экземпляр
+        # приводил к тому, что сохранённый конфиг не был виден
+        # глобальному settings, и наоборот.
+        self.settings = settings_obj if settings_obj is not None else global_settings
         self.result: Dict[str, Any] = {}
         self.prompts = create_prompts("en", "arch_blue")
 
@@ -219,6 +223,24 @@ class SetupWizard:
                 self.prompts.print_error(self.prompts.t('setup', 'password_mismatch'))
                 self.console.print()
 
+    def _ask_custom_directory(self) -> Optional[str]:
+        """Запросить custom-директорию, не принимая пустой ввод"""
+        while True:
+            custom_path = self.prompts.path_input(
+                self.prompts.t('setup', 'custom_path_input'),
+                only_directories=True
+            )
+            if custom_path is None:
+                return None
+            if not str(custom_path).strip():
+                # Пустая строка в expand_path() превращалась в cwd
+                if self.prompts.language == 'ru':
+                    self.prompts.print_error("Неверный путь")
+                else:
+                    self.prompts.print_error("Invalid path")
+                continue
+            return str(expand_path(custom_path))
+
     def _step_config_directory(self) -> Optional[str]:
         """Директория конфига"""
         self.prompts.print_label(self.prompts.t('setup', 'config_path_prompt'))
@@ -251,13 +273,7 @@ class SetupWizard:
         for c in choices_data:
             if c["name"] == result:
                 if c["key"] == "custom":
-                    custom_path = self.prompts.path_input(
-                        self.prompts.t('setup', 'custom_path_input'),
-                        only_directories=True
-                    )
-                    if custom_path is None:
-                        return None
-                    return str(expand_path(custom_path))
+                    return self._ask_custom_directory()
                 else:
                     return c["path"]
 
@@ -295,13 +311,7 @@ class SetupWizard:
         for c in choices_data:
             if c["name"] == result:
                 if c["key"] == "custom":
-                    custom_path = self.prompts.path_input(
-                        self.prompts.t('setup', 'custom_path_input'),
-                        only_directories=True
-                    )
-                    if custom_path is None:
-                        return None
-                    return str(expand_path(custom_path))
+                    return self._ask_custom_directory()
                 else:
                     return c["path"]
 
@@ -331,17 +341,25 @@ class SetupWizard:
         for c in choices_data:
             if c["name"] == result:
                 if c["value"] == -1:
-                    custom_size = self.prompts.text_input(
-                        self.prompts.t('setup', 'custom_size_input')
-                    )
-                    if custom_size is None:
-                        return None
-                    try:
-                        size_gb = float(custom_size.replace(',', '.'))
-                        return int(size_gb * 1024**3)
-                    except ValueError:
-                        self.prompts.print_error("Invalid number")
-                        return self._step_max_file_size()
+                    # Цикл вместо рекурсии; отрицательный/нулевой размер
+                    # недопустим (0 зарезервирован под "Unlimited" выше).
+                    while True:
+                        custom_size = self.prompts.text_input(
+                            self.prompts.t('setup', 'custom_size_input')
+                        )
+                        if custom_size is None:
+                            return None
+                        try:
+                            import math
+                            size_gb = float(str(custom_size).replace(',', '.'))
+                            if not math.isfinite(size_gb) or size_gb <= 0:
+                                raise ValueError("size must be positive")
+                            size_bytes = int(size_gb * 1024**3)
+                            if size_bytes <= 0:
+                                raise ValueError("size must be positive")
+                            return size_bytes
+                        except ValueError:
+                            self.prompts.print_error("Invalid number")
                 else:
                     return c["value"]
 
@@ -475,9 +493,7 @@ class SetupWizard:
                 if self.result.get('default_password'):
                     self.settings.set_default_password(self.result['default_password'])
                 else:
-                    password_file = config_dir / '.default_password'
-                    with open(password_file, 'w', encoding='utf-8') as f:
-                        f.write("dimasbotyara")
+                    self.settings.set_default_password("dimasbotyara")
 
                 self.console.print()
                 self.prompts.print_success(self.prompts.t('setup', 'saved'))
@@ -494,6 +510,16 @@ class SetupWizard:
 
 def find_existing_config() -> Optional[Path]:
     """Найти существующий конфиг"""
+    # Явное переопределение: полезно при custom-директории конфига,
+    # иначе приложение не сможет найти конфиг на следующем запуске.
+    env_config = os.environ.get('BOTYARAENC_CONFIG')
+    if env_config:
+        env_path = Path(env_config).expanduser()
+        if env_path.is_dir():
+            env_path = env_path / 'config.toml'
+        if env_path.exists():
+            return env_path
+
     possible_paths = []
 
     xdg_config = os.environ.get('XDG_CONFIG_HOME')
@@ -506,6 +532,11 @@ def find_existing_config() -> Optional[Path]:
 
     script_dir = Path(__file__).parent.parent.resolve()
     possible_paths.append(script_dir / 'config.toml')
+
+    # Конфиг из текущей рабочей директории (если отличается от script_dir)
+    cwd_config = Path.cwd() / 'config.toml'
+    if cwd_config not in possible_paths:
+        possible_paths.append(cwd_config)
 
     for path in possible_paths:
         if path.exists():
