@@ -4,7 +4,8 @@ from pathlib import Path
 from typing import Optional, Tuple, List
 from utils.helpers import (
     format_size, get_file_extension, is_compressible_extension,
-    sanitize_filename, is_encrypted_file, add_magic_bytes, check_magic_bytes
+    sanitize_filename, is_encrypted_file, add_magic_bytes, check_magic_bytes,
+    get_unique_path
 )
 
 
@@ -50,22 +51,12 @@ class FileHandler:
         # Санитизация имени файла
         output_name = sanitize_filename(output_name)
 
-        output_path = output_dir / output_name
+        # Если файл существует, добавить номер (_1, _2, ...)
+        return get_unique_path(output_dir / output_name)
 
-        # Если файл существует, добавить номер
-        counter = 1
-        while output_path.exists():
-            if masquerade:
-                name_without_ext = Path(output_name).stem
-                output_name = f"{name_without_ext}_{counter}{masquerade}"
-            else:
-                name_without_ext = output_name.replace(extension, '')
-                output_name = f"{name_without_ext}_{counter}{extension}"
-
-            output_path = output_dir / output_name
-            counter += 1
-
-        return output_path
+    def get_unique_path(self, path: Path) -> Path:
+        """Путь, не занятый существующим файлом"""
+        return get_unique_path(path)
 
     def check_file_size(self, filepath: Path, max_size: int) -> Tuple[bool, Optional[str]]:
         """Проверить размер файла"""
@@ -176,13 +167,14 @@ class FileHandler:
             return False
 
 
-def get_file_handler() -> FileHandler:
+def get_file_handler(settings_obj=None) -> FileHandler:
     """Получить экземпляр FileHandler с настройками из конфига"""
-    from config.settings import settings
+    if settings_obj is None:
+        from config.settings import settings as settings_obj
 
-    files_dir = settings.get('paths.files_dir')
+    files_dir = settings_obj.get('paths.files_dir')
     if files_dir:
-        default_dir = Path(files_dir)
+        default_dir = Path(files_dir).expanduser()
     else:
         default_dir = Path.cwd()
 

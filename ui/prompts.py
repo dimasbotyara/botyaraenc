@@ -7,6 +7,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 from rich.theme import Theme
+from rich.markup import escape as rich_escape
 from rich.progress import Progress, BarColumn, TextColumn, TimeRemainingColumn
 from rich.progress import DownloadColumn, TransferSpeedColumn
 from rich.spinner import Spinner
@@ -18,11 +19,17 @@ from config.languages import get_text
 from utils.helpers import detect_russian_layout
 
 
+def resolve_theme(theme_name: str):
+    """(ключ, тема) с фолбэком на arch_blue для неизвестных имён из конфига"""
+    if theme_name in THEMES:
+        return theme_name, THEMES[theme_name]
+    return "arch_blue", THEMES["arch_blue"]
+
+
 class Prompts:
     def __init__(self, language: str = "en", theme_name: str = "arch_blue"):
         self.language = language
-        self.theme_name = theme_name
-        self.theme = THEMES[theme_name]
+        self.theme_name, self.theme = resolve_theme(theme_name)
         self.console = Console(theme=self.theme['theme'])
         self.style = self._create_questionary_style()
 
@@ -71,32 +78,34 @@ class Prompts:
 
     def print_header(self, text: str):
         """Вывести заголовок"""
-        self.console.print(f"\n[bold]{text}[/bold]\n")
+        self.console.print(f"\n[bold]{rich_escape(str(text))}[/bold]\n")
 
     def print_label(self, text: str):
         """Вывести метку (:: Label)"""
         primary = self.theme['colors']['primary']
-        self.console.print(f"[{primary}]::[/{primary}] {text}\n")
+        self.console.print(f"[{primary}]::[/{primary}] {rich_escape(str(text))}\n")
 
     def print_success(self, text: str):
         """Вывести сообщение об успехе"""
-        self.console.print(f"[success]   {text}[/success]")
+        self.console.print(f"[success]   {rich_escape(str(text))}[/success]")
 
     def print_error(self, text: str):
         """Вывести сообщение об ошибке"""
-        self.console.print(f"[error]   {text}[/error]")
+        self.console.print(f"[error]   {rich_escape(str(text))}[/error]")
 
     def print_warning(self, text: str):
         """Вывести предупреждение"""
-        self.console.print(f"[warning]   {text}[/warning]")
+        self.console.print(f"[warning]   {rich_escape(str(text))}[/warning]")
 
     def print_info(self, text: str):
         """Вывести информацию"""
-        self.console.print(f"[info]   {text}[/info]")
+        self.console.print(f"[info]   {rich_escape(str(text))}[/info]")
 
     def print_kv(self, key: str, value: str):
         """Вывести пару ключ-значение"""
-        self.console.print(f"   [key]{key}[/key]: [value]{value}[/value]")
+        self.console.print(
+            f"   [key]{rich_escape(str(key))}[/key]: [value]{rich_escape(str(value))}[/value]"
+        )
 
     def select(self, message: str, choices: List[Any], default: Any = None) -> Any:
         """Выбор из списка"""
@@ -144,44 +153,87 @@ class Prompts:
                 auto_enter=False
             ).ask()
 
+    def _confirm_from_line(self, message: str, default: bool) -> bool:
+        """Подтверждение чтением строки (stdin не является TTY)"""
+        default_text = "Y/n" if default else "y/N"
+        self.console.print(f"[bold]?[/bold]    {rich_escape(str(message))} ({default_text}) ", end='')
+
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                # EOF на входе (например, пустой пайп): не зацикливаться
+                self.console.print("Yes" if default else "No")
+                return default
+
+            value = line.strip().lower()
+            if value in ('y', 'yes'):
+                self.console.print('Yes')
+                return True
+            if value in ('n', 'no'):
+                self.console.print('No')
+                return False
+            if value == '':
+                self.console.print("Yes" if default else "No")
+                return default
+
+            self.console.print(f"[bold]?[/bold]    ({default_text}) ", end='')
+
     def _confirm_auto(self, message: str, default: bool) -> Optional[bool]:
         """Подтверждение с автоматическим вводом (без Enter)"""
+        # Без TTY termios недоступен — читаем обычную строку
+        if not getattr(sys.stdin, 'isatty', lambda: False)():
+            return self._confirm_from_line(message, default)
+
         default_text = "Y/n" if default else "y/N"
-        self.console.print(f"[bold]?[/bold]    {message} ({default_text}) ", end='')
 
-        fd = sys.stdin.fileno()
-        old_settings = termios.tcgetattr(fd)
+        # Цикл вместо рекурсии: длинная серия неверных клавиш
+        # не должна приводить к RecursionError.
+        while True:
+            self.console.print(f"[bold]?[/bold]    {rich_escape(str(message))} ({default_text}) ", end='')
 
-        try:
-            tty.setraw(sys.stdin.fileno())
-            char = sys.stdin.read(1)
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+            try:
+                fd = sys.stdin.fileno()
+                old_settings = termios.tcgetattr(fd)
+            except Exception:
+                return self._confirm_from_line(message, default)
 
-        lower_char = char.lower()
+            try:
+                tty.setraw(fd)
+                char = sys.stdin.read(1)
+            finally:
+                try:
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                except Exception:
+                    pass
 
-        # Проверить раскладку
-        if detect_russian_layout(char):
-            self.console.print()
-            self.print_warning(self.t('common', 'change_layout'))
-            return self._confirm_auto(message, default)
+            if not char:
+                # EOF в raw-режиме: вернуть значение по умолчанию
+                self.console.print("Yes" if default else "No")
+                return default
 
-        if lower_char == 'y':
-            self.console.print('Yes')
-            return True
-        elif lower_char == 'n':
-            self.console.print('No')
-            return False
-        elif char in ('\r', '\n', ' '):
-            result_text = "Yes" if default else "No"
-            self.console.print(result_text)
-            return default
-        elif char == '\x03':  # Ctrl+C
-            self.console.print()
-            raise KeyboardInterrupt
-        else:
-            self.console.print()
-            return self._confirm_auto(message, default)
+            # Проверить раскладку
+            if detect_russian_layout(char):
+                self.console.print()
+                self.print_warning(self.t('common', 'change_layout'))
+                continue
+
+            lower_char = char.lower()
+
+            if lower_char == 'y':
+                self.console.print('Yes')
+                return True
+            elif lower_char == 'n':
+                self.console.print('No')
+                return False
+            elif char in ('\r', '\n', ' '):
+                self.console.print("Yes" if default else "No")
+                return default
+            elif char == '\x03':  # Ctrl+C
+                self.console.print()
+                raise KeyboardInterrupt
+            else:
+                self.console.print()
+                continue
 
     def path_input(self, message: str, default: str = "",
                    only_directories: bool = False) -> Optional[str]:
@@ -206,19 +258,23 @@ class Prompts:
 
     def show_preview(self, theme_name: str):
         """Показать предпросмотр темы"""
-        preview_theme = THEMES[theme_name]
+        _, preview_theme = resolve_theme(theme_name)
 
         self.print_label(self.t('setup', 'preview_label'))
 
         # Создать отдельный консоль с темой для предпросмотра
         preview_console = Console(theme=preview_theme['theme'])
 
-        preview_console.print(f"   [success]{self.t('setup', 'preview_success')}[/success]")
-        preview_console.print(f"   [error]{self.t('setup', 'preview_error')}[/error]")
-        preview_console.print(f"   [warning]{self.t('setup', 'preview_warning')}[/warning]")
+        # Переведённые строки — обычный текст, экранируем разметку
+        # (например, "[1] ★ ..." в preview_file не должна трактоваться
+        # как Rich-тег стиля).
+        preview_console.print(f"   [success]{rich_escape(self.t('setup', 'preview_success'))}[/success]")
+        preview_console.print(f"   [error]{rich_escape(self.t('setup', 'preview_error'))}[/error]")
+        preview_console.print(f"   [warning]{rich_escape(self.t('setup', 'preview_warning'))}[/warning]")
         preview_console.print(
-            f"   [key]{self.t('setup', 'preview_key')}[/key]: [value]{self.t('setup', 'preview_value')}[/value]")
-        preview_console.print(f"   [highlight]{self.t('setup', 'preview_file')}[/highlight]")
+            f"   [key]{rich_escape(self.t('setup', 'preview_key'))}[/key]: "
+            f"[value]{rich_escape(self.t('setup', 'preview_value'))}[/value]")
+        preview_console.print(f"   [highlight]{rich_escape(self.t('setup', 'preview_file'))}[/highlight]")
 
         self.console.print()
 
@@ -227,8 +283,8 @@ class Prompts:
         info_color = self.theme['colors'].get('secondary', 'blue')
 
         panel = Panel(
-            content.strip(),
-            title=f"[bold]{title}[/bold]",
+            Text(str(content).strip()),
+            title=Text(str(title), style='bold'),
             border_style=info_color,
             padding=(1, 2)
         )
@@ -252,16 +308,28 @@ class Prompts:
             else:
                 message = "Press any key to continue..."
 
-        self.console.print(f"\n[dim]   {message}[/dim]", end='')
+        self.console.print(f"\n[dim]   {rich_escape(str(message))}[/dim]", end='')
 
-        fd = sys.stdin.fileno()
-        old_settings = termios.tcgetattr(fd)
+        # stdin не TTY (пайп/редирект): termios недоступен, просто продолжаем
+        if not getattr(sys.stdin, 'isatty', lambda: False)():
+            self.console.print()
+            return
 
         try:
-            tty.setraw(sys.stdin.fileno())
+            fd = sys.stdin.fileno()
+            old_settings = termios.tcgetattr(fd)
+        except Exception:
+            self.console.print()
+            return
+
+        try:
+            tty.setraw(fd)
             sys.stdin.read(1)
         finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+            except Exception:
+                pass
 
         self.console.print()
 
@@ -270,7 +338,7 @@ class ProgressDisplay:
     """Отображение прогресса"""
 
     def __init__(self, theme_name: str = "arch_blue"):
-        self.theme = THEMES[theme_name]
+        self.theme_name, self.theme = resolve_theme(theme_name)
         self.console = Console(theme=self.theme['theme'])
 
     def show_progress_bar(self, description: str, total: int):
@@ -312,7 +380,7 @@ class TableDisplay:
     """Отображение таблиц"""
 
     def __init__(self, theme_name: str = "arch_blue"):
-        self.theme = THEMES[theme_name]
+        self.theme_name, self.theme = resolve_theme(theme_name)
         self.console = Console(theme=self.theme['theme'])
 
     def show_table(self, title: str, columns: List[str], rows: List[List[str]]):
@@ -321,16 +389,17 @@ class TableDisplay:
         secondary = self.theme['colors']['secondary']
 
         table = Table(
-            title=f"[bold]{title}[/bold]",
+            title=Text(str(title), style='bold'),
             border_style=secondary,
             header_style=f"bold {primary}"
         )
 
         for column in columns:
-            table.add_column(column)
+            table.add_column(str(column))
 
         for row in rows:
-            table.add_row(*row)
+            # Text(...) исключает трактовку значений как Rich-разметки
+            table.add_row(*[Text(str(cell)) for cell in row])
 
         self.console.print(table)
 
@@ -355,8 +424,8 @@ class TableDisplay:
             status = "🔒" if file.get('is_encrypted') else "📄"
             table.add_row(
                 str(i),
-                file['name'],
-                file['size_formatted'],
+                Text(str(file['name'])),
+                Text(str(file['size_formatted'])),
                 status
             )
 

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Optional
 from datetime import datetime
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from config.themes import THEMES, get_theme_list
 from config.settings import Settings
 from config.languages import get_text
@@ -17,7 +18,8 @@ from core.file_handler import FileHandler, get_file_handler
 from utils.helpers import (
     clear_screen, format_size, get_masquerade_extensions,
     is_compressible_extension, get_local_ip, is_encrypted_file,
-    validate_ip, detect_russian_layout, expand_path
+    validate_ip, detect_russian_layout, expand_path,
+    sanitize_filename, get_unique_path
 )
 
 
@@ -26,6 +28,8 @@ class MainMenu:
         self.settings = settings
         self.language = settings.get('language', 'en')
         self.theme_name = settings.get('theme', 'arch_blue')
+        if self.theme_name not in THEMES:
+            self.theme_name = 'arch_blue'
         self.theme = THEMES[self.theme_name]
 
         self.console = Console(theme=self.theme['theme'])
@@ -33,8 +37,16 @@ class MainMenu:
         self.progress = create_progress_display(self.theme_name)
         self.table = TableDisplay(self.theme_name)
 
-        self.crypto = get_crypto_instance()
-        self.file_handler = get_file_handler()
+        # Настройки берём из переданного объекта, а не из глобального
+        # singleton: иначе загруженный конфиг не виден вспомогательным
+        # фабрикам (Crypto/FileHandler/Network), и они тихо используют
+        # значения по умолчанию вместо пользовательских.
+        try:
+            iterations = settings.get_iteration_count()
+        except Exception:
+            iterations = None
+        self.crypto = get_crypto_instance(iterations)
+        self.file_handler = get_file_handler(self.settings)
 
     def t(self, section: str, key: str, default: str = "") -> str:
         """Быстрый доступ к переводам"""
@@ -149,7 +161,9 @@ class MainMenu:
         if decrypted is not None:
             self.prompts.print_success(self.t('crypto', 'decrypted_result'))
             self.console.print()
-            self.console.print(f"   {decrypted}")
+            # Расшифрованный текст — пользовательские данные: не давать
+            # Rich трактовать "[...]" в нём как разметку
+            self.console.print(f"   {rich_escape(decrypted)}")
         else:
             self.prompts.print_error(self.t('crypto', 'wrong_password'))
 
@@ -186,11 +200,14 @@ class MainMenu:
                 return
 
         file_info = self.file_handler.get_file_info(filepath)
-        if file_info:
-            self.console.print()
-            self.prompts.print_kv(self.t('network', 'file_name'), file_info['name'])
-            self.prompts.print_kv(self.t('network', 'file_size'), file_info['size_formatted'])
-            self.console.print()
+        if not file_info:
+            self.prompts.print_error(self.t('crypto', 'file_not_found'))
+            self.prompts.wait_for_key()
+            return
+        self.console.print()
+        self.prompts.print_kv(self.t('network', 'file_name'), file_info['name'])
+        self.prompts.print_kv(self.t('network', 'file_size'), file_info['size_formatted'])
+        self.console.print()
 
         masquerade_ext = None
         masquerade_choices = [
@@ -286,18 +303,23 @@ class MainMenu:
             return
 
         file_info = self.file_handler.get_file_info(filepath)
-        if file_info:
-            self.console.print()
-            self.prompts.print_kv(self.t('network', 'file_name'), file_info['name'])
-            self.prompts.print_kv(self.t('network', 'file_size'), file_info['size_formatted'])
-            self.console.print()
+        if not file_info:
+            self.prompts.print_error(self.t('crypto', 'file_not_found'))
+            self.prompts.wait_for_key()
+            return
+        self.console.print()
+        self.prompts.print_kv(self.t('network', 'file_name'), file_info['name'])
+        self.prompts.print_kv(self.t('network', 'file_size'), file_info['size_formatted'])
+        self.console.print()
 
         password = self._ask_password()
         if password is None:
             return
 
         output_name = self.file_handler.get_decrypted_name(filepath)
-        output_path = filepath.parent / output_name
+        # Не перезаписывать существующий файл (например, оригинал рядом
+        # с .enc): при занятом имени добавляем _1, _2, ...
+        output_path = get_unique_path(filepath.parent / output_name)
 
         self.console.print()
 
@@ -552,7 +574,7 @@ class MainMenu:
         """Асинхронная отправка"""
         from core.network import get_network_transfer
 
-        transfer = get_network_transfer()
+        transfer = get_network_transfer(self.settings)
         file_size = filepath.stat().st_size
 
         progress = self.progress.show_progress_bar(self.t('network', 'sending'), file_size)
@@ -619,42 +641,63 @@ class MainMenu:
         """Асинхронный приём"""
         from core.network import get_network_transfer
 
-        transfer = get_network_transfer()
-        files_dir = Path(self.settings.get('paths.files_dir', '.'))
+        transfer = get_network_transfer(self.settings)
+        files_dir = Path(self.settings.get('paths.files_dir', '.') or '.')
 
         async def on_request(request):
-            self.console.print()
-            self.prompts.print_label(self.t('network', 'incoming_request'))
-
-            self.prompts.print_kv(self.t('network', 'sender_ip'), request['ip'])
-
-            if request.get('show_nickname') and request.get('nickname'):
-                try:
-                    nickname = self.crypto.decrypt_nickname(request['nickname'])
-                    if nickname:
-                        self.prompts.print_kv(self.t('network', 'sender_nickname'), nickname)
-                except Exception:
-                    pass
-
-            self.prompts.print_kv(self.t('network', 'file_name'), request['filename'])
-            self.prompts.print_kv(self.t('network', 'file_size'), format_size(request['file_size']))
-            self.prompts.print_kv(self.t('network', 'sent_at'), request['timestamp'].strftime('%H:%M:%S'))
-
-            self.console.print()
-
+            yes_label = self.t('network', 'yes')
+            blacklist_label = self.t('network', 'blacklist')
             accept_choices = [
-                self.t('network', 'yes'),
+                yes_label,
                 self.t('network', 'no'),
-                self.t('network', 'blacklist'),
+                blacklist_label,
             ]
 
-            result = self.prompts.select(self.t('network', 'accept_file'), choices=accept_choices)
+            # Интерактивный промпт блокирует поток: выполняем его в
+            # executor, иначе event loop сервера встанет на время выбора
+            # и heartbeat/пакеты перестанут обрабатываться.
+            def ask_user():
+                self.console.print()
+                self.prompts.print_label(self.t('network', 'incoming_request'))
 
-            if result == self.t('network', 'yes'):
-                save_path = files_dir / request['filename']
+                self.prompts.print_kv(self.t('network', 'sender_ip'), request['ip'])
+
+                if request.get('show_nickname') and request.get('nickname'):
+                    try:
+                        nickname = self.crypto.decrypt_nickname(request['nickname'])
+                        if nickname:
+                            self.prompts.print_kv(self.t('network', 'sender_nickname'), nickname)
+                    except Exception:
+                        pass
+
+                self.prompts.print_kv(self.t('network', 'file_name'), request['filename'])
+                self.prompts.print_kv(self.t('network', 'file_size'), format_size(request['file_size']))
+                self.prompts.print_kv(self.t('network', 'sent_at'), request['timestamp'].strftime('%H:%M:%S'))
+
+                self.console.print()
+
+                result = self.prompts.select(self.t('network', 'accept_file'), choices=accept_choices)
+                duration = None
+                if result == blacklist_label:
+                    duration = self._ask_blacklist_duration()
+                return result, duration
+
+            loop = asyncio.get_running_loop()
+            result, duration = await loop.run_in_executor(None, ask_user)
+
+            if result == yes_label:
+                # Имя файла приходит от удалённого отправителя: берём
+                # только базовое имя, иначе можно записать за пределы
+                # files_dir ('../../...') и перезаписать чужой файл.
+                raw_name = str(request.get('filename') or 'received_file')
+                safe_name = sanitize_filename(
+                    Path(raw_name.replace('\\', '/')).name
+                )
+                if request.get('encrypted') and not safe_name.lower().endswith('.enc'):
+                    safe_name = f"{safe_name}.enc"
+                save_path = get_unique_path(files_dir / safe_name)
                 await transfer.accept_transfer(save_path)
-            elif result == self.t('network', 'blacklist'):
-                duration = self._ask_blacklist_duration()
+            elif result == blacklist_label:
                 if duration:
                     await transfer.reject_transfer(blacklist=True, duration=duration)
                     self.prompts.print_success(self.t('network', 'sender_blacklisted'))
@@ -713,7 +756,7 @@ class MainMenu:
                     custom = self.prompts.text_input(self.t('network', 'custom_duration_input'))
                     if custom is None:
                         return None
-                    if re.match(r'^\d+[smhd смчд]$', custom.strip().lower()):
+                    if re.match(r'^\d+[smhdсмчд]$', custom.strip().lower()):
                         return custom.strip().lower()
                     else:
                         self.prompts.print_error(self.t('network', 'invalid_duration'))
@@ -921,7 +964,7 @@ class MainMenu:
             expanded = str(expand_path(new_path))
             self.settings.set('paths.files_dir', expanded)
             self.settings.save()
-            self.file_handler = get_file_handler()
+            self.file_handler = get_file_handler(self.settings)
             self.prompts.print_success(self.t('setup', 'saved'))
             self.prompts.wait_for_key()
 
@@ -944,7 +987,12 @@ class MainMenu:
                         custom = self.prompts.text_input(self.t('setup', 'custom_size_input'))
                         if custom:
                             try:
+                                import math
                                 size_gb = float(custom.replace(',', '.'))
+                                # Отрицательный/нулевой размер превращал
+                                # лимит в "отклонять все файлы"
+                                if not math.isfinite(size_gb) or size_gb <= 0:
+                                    raise ValueError("size must be positive")
                                 self.settings.set('network.max_file_size', int(size_gb * 1024**3))
                                 self.settings.save()
                             except ValueError:
@@ -985,16 +1033,18 @@ class MainMenu:
         ips = list(blacklist.keys())
 
         for ip in ips:
-            info = blacklist[ip]
-            until = info.get('until', 'permanent')
-            added = info.get('added_at', 'unknown')
+            info = blacklist.get(ip)
+            if not isinstance(info, dict):
+                info = {}
+            until = str(info.get('until', 'permanent'))
+            added = str(info.get('added_at', 'unknown'))
 
             if until == 'permanent':
                 until_str = "Permanent" if self.language == 'en' else "Навсегда"
             else:
                 until_str = until[:19]
 
-            rows.append([ip, until_str, added[:19]])
+            rows.append([str(ip), until_str, added[:19]])
 
         columns = ["IP", "Until", "Added"] if self.language == 'en' else ["IP", "До", "Добавлен"]
         self.table.show_table("Blacklist", columns, rows)
